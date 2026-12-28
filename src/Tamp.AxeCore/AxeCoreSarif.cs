@@ -28,7 +28,7 @@ namespace Tamp.AxeCore;
 /// </para>
 /// <code>
 /// ProcessRunner.Execute(AxeCore.Scan(s => s.AddUrl(url).SetOutputFile(jsonPath)));
-/// ProcessRunner.Execute(AxeCore.ConvertToSarif(s => s.SetInputFile(jsonPath).SetOutputFile(sarifPath)));
+/// ProcessRunner.Run(AxeCore.ConvertToSarif(s => s.SetInputFile(jsonPath).SetOutputFile(sarifPath)));
 /// AxeCoreSarif.AnnotateResults(sarifPath, "accessibility");
 /// // sarifPath now has properties.tags: ["accessibility"] on every result.
 /// </code>

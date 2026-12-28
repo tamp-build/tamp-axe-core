@@ -31,7 +31,7 @@ namespace Tamp.AxeCore;
 ///         .SetInputFile(json)
 ///         .SetOutputFile(sarif)
 ///         .SetWorkingDirectory(WebRoot));
-///     ProcessRunner.Execute(sarifPlan);
+///     ProcessRunner.Run(sarifPlan);   // throws when the conversion fails
 /// });
 /// </code>
 /// <para>
@@ -51,7 +51,7 @@ namespace Tamp.AxeCore;
 /// </remarks>
 public static class AxeCore
 {
-    /// <summary><c>axe &lt;urls...&gt; --save &lt;output&gt; [flags]</c> — scan deployed URLs.</summary>
+    /// <summary><c>axe &lt;urls...&gt; --dir &lt;directory&gt; --save &lt;file name&gt; [flags]</c> — scan deployed URLs.</summary>
     public static CommandPlan Scan(Action<AxeCoreScanSettings> configure)
     {
         if (configure is null) throw new ArgumentNullException(nameof(configure));
@@ -67,7 +67,7 @@ public static class AxeCore
         return settings.ToCommandPlan();
     }
 
-    /// <summary><c>axe-sarif-converter &lt;input.json&gt; &lt;output.sarif&gt;</c> — convert axe JSON to SARIF 2.1.0.</summary>
+    /// <summary><c>axe-sarif-converter --input-files &lt;input.json&gt; --output-file &lt;output.sarif&gt; --force</c> — convert axe JSON to SARIF 2.1.0.</summary>
     public static CommandPlan ConvertToSarif(Action<AxeCoreSarifConvertSettings> configure)
     {
         if (configure is null) throw new ArgumentNullException(nameof(configure));
