@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28 - Command lines that axe and the SARIF converter accept
+
+Both verbs emitted arguments that the real tools reject or read differently. Every command line below was run against `@axe-core/cli` 4.14.1 and `axe-sarif-converter` 3.1.0, including scans with a real Chrome.
+
+### Fixed
+
+- **`ConvertToSarif` works at all** ([#18](https://github.com/tamp-build/tamp-axe-core/issues/18)). It passed the two paths as positional arguments; `axe-sarif-converter` has none and exited 1 with `Missing required arguments: input-files, output-file`. It now emits `--input-files <json> --output-file <sarif> --force`. This affected every use of the verb. **Check your target:** if it calls `ProcessRunner.Execute` and drops the exit code, as the README showed, use `ProcessRunner.Run`, which throws.
+- **`SetNoSandbox` works** ([#19](https://github.com/tamp-build/tamp-axe-core/issues/19)). It emitted `--no-sandbox`, which `axe` does not have, so nothing was scanned. It now emits `--chrome-options no-sandbox`.
+- **`SetChromiumBinary` works** ([#20](https://github.com/tamp-build/tamp-axe-core/issues/20)). It emitted `--chromium-binary`, which `axe` does not have. It now emits `--chrome-path`.
+- **The scan output lands where `SetOutputFile` says** ([#21](https://github.com/tamp-build/tamp-axe-core/issues/21)). `axe` appends the `--save` value to its output directory, so an absolute path, or a relative one in a directory that did not exist yet, ended in `Unable to save file!` and exit 1. The path is now split into `--dir` and `--save`, and `axe` creates the directory.
+- **All `AddInclude` and `AddExclude` selectors count** ([#22](https://github.com/tamp-build/tamp-axe-core/issues/22)). The flag was repeated once per selector and `axe` kept only the last one, without a warning. **If you pass more than one selector, expect different results:** several includes now scan more of the page, several excludes scan less.
+- **`IsAvailable` is false when the tools are not installed** ([#23](https://github.com/tamp-build/tamp-axe-core/issues/23)). A lockfile plus `npm` or `pnpm` on `PATH` was enough to make it true, and the scan then ran `npm exec axe`, which asks the registry for an unrelated package named `axe`. In a pnpm project it also hid a working global `axe`.
+
+### Changed
+
+- **Only an installed binary resolves**: `node_modules/.bin` under the working directory, then `PATH`. The `pnpm exec` and `npm exec` fallbacks are gone, also from `AxeCoreBinaryResolver.TryResolve` for other tools. **If your build relied on `npm exec` downloading a tool, add the package to `devDependencies` and install before the scan.** `AxeCoreResolutionSource.Pnpm` and `.Npm` stay for resolutions you build yourself; the `PrefixArguments` documentation gives the prefixes that work.
+- **Combinations `axe` cannot run throw when the plan is built**: `SetNoSandbox` or `AddChromeOption` together with `SetBrowser` (`axe` takes Chrome options only for its default, headless Chrome), a selector with a comma or semicolon inside brackets or quotes, such as `:is(a, b)`, and an output path that ends in a separator. **If you copied `.SetBrowser("chromium").SetNoSandbox()` from the README, remove the `SetBrowser` call**; `axe` does not know a browser named `chromium`, and headless Chrome is the default.
+
+### Added
+
+- `SetChromePath`, `SetChromedriverPath` and `AddChromeOption` on the scan, and `SetForce` on the conversion (default true: overwrite an existing SARIF file).
+
+### Deprecated
+
+- `ChromiumBinary` and `SetChromiumBinary`: use `ChromePath` and `SetChromePath`. The old names set the same value and now give compiler warning CS0618.
+
 ## [0.2.0] - 2026-11-20 - .NET 11 in, .NET 8 and .NET 9 out
 
 ### Changed

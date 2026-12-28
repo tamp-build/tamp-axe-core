@@ -14,15 +14,14 @@ public enum AxeCoreResolutionSource
     ProjectLocal,
 
     /// <summary>
-    /// pnpm exec: <c>pnpm exec &lt;binary&gt; -- ...</c>. Used when a pnpm workspace marker
-    /// (<c>pnpm-lock.yaml</c> or <c>pnpm-workspace.yaml</c>) is present at the working
-    /// directory but <c>node_modules/.bin/&lt;binary&gt;</c> hasn't been materialized yet.
+    /// Run through <c>pnpm exec</c>. Not produced by <see cref="AxeCoreBinaryResolver"/> since 0.3.0;
+    /// kept for resolutions built by hand.
     /// </summary>
     Pnpm,
 
     /// <summary>
-    /// npm exec: <c>npm exec &lt;binary&gt; -- ...</c>. Used when <c>package-lock.json</c>
-    /// is present at the working directory.
+    /// Run through <c>npm exec</c>. Not produced by <see cref="AxeCoreBinaryResolver"/> since 0.3.0;
+    /// kept for resolutions built by hand.
     /// </summary>
     Npm,
 
@@ -35,8 +34,8 @@ public enum AxeCoreResolutionSource
 
 /// <summary>
 /// A resolved axe-core-family invocation: the executable to spawn plus any prefix arguments
-/// (e.g. <c>exec axe --</c> for the pnpm/npm exec fallbacks). The wrapper threads these
-/// into <see cref="CommandPlan.Arguments"/> before the per-scan flags.
+/// (e.g. <c>exec axe</c> for <c>pnpm</c>). The wrapper threads these into
+/// <see cref="CommandPlan.Arguments"/> before the per-scan flags.
 /// </summary>
 /// <remarks>
 /// Constructed by <see cref="AxeCoreBinaryResolver.TryResolveAxe"/> /
@@ -50,9 +49,14 @@ public sealed record AxeCoreBinaryResolution
 
     /// <summary>
     /// Arguments to emit BEFORE the per-verb flags. Empty for direct invocations
-    /// (project-local, global). Non-empty for indirect invocations (pnpm/npm exec
-    /// need <c>["exec", "&lt;binary&gt;", "--"]</c>).
+    /// (project-local, global).
     /// </summary>
+    /// <remarks>
+    /// For a hand-built indirect invocation: <c>pnpm</c> takes <c>["exec", "axe"]</c>, with no
+    /// <c>--</c>, which it would pass on and which makes <c>axe</c> read every flag as a URL.
+    /// <c>npm</c> takes <c>["exec", "--no", "--package=@axe-core/cli", "--", "axe"]</c>; without
+    /// <c>--package</c> it looks for the registry package named <c>axe</c>, which is a logger.
+    /// </remarks>
     public IReadOnlyList<string> PrefixArguments { get; init; } = Array.Empty<string>();
 
     /// <summary>How this resolution was produced.</summary>
@@ -64,15 +68,13 @@ public sealed record AxeCoreBinaryResolution
 /// Resolution priority for any binary name:
 /// <list type="number">
 ///   <item>Project-local: <c>{workingDirectory}/node_modules/.bin/&lt;binary&gt;</c>.</item>
-///   <item>pnpm exec: if <c>pnpm-lock.yaml</c> or <c>pnpm-workspace.yaml</c> exists at the working directory AND <c>pnpm</c> is on <c>PATH</c>.</item>
-///   <item>npm exec: if <c>package-lock.json</c> exists at the working directory AND <c>npm</c> is on <c>PATH</c>.</item>
 ///   <item>Global binary on <c>PATH</c>.</item>
 ///   <item>null — adopter should skip the target (see <see cref="IsAvailable"/>).</item>
 /// </list>
 /// </summary>
 /// <remarks>
-/// Mirrors the resolution shape of <c>Tamp.Eslint.V9.EslintBinaryResolver</c> so that
-/// adopters who handle one Node-based wrapper handle them all the same way.
+/// Only an installed binary resolves. A lockfile says nothing about whether the tool is a dependency,
+/// and <c>npm exec</c> downloads what it does not find, so neither is used as a fallback.
 /// </remarks>
 public static class AxeCoreBinaryResolver
 {
@@ -85,10 +87,11 @@ public static class AxeCoreBinaryResolver
         => TryResolve("axe-sarif-converter", workingDirectory);
 
     /// <summary>
-    /// True when both the <c>axe</c> CLI AND the <c>axe-sarif-converter</c> CLI resolve for
-    /// <paramref name="workingDirectory"/>. Use this to pre-flight a security-pipeline target
-    /// and skip cleanly when the a11y toolchain isn't installed. If you only need the raw
-    /// scan (no SARIF conversion), check <see cref="TryResolveAxe"/> directly.
+    /// True when both the <c>axe</c> CLI AND the <c>axe-sarif-converter</c> CLI are installed: in
+    /// <c>node_modules/.bin</c> under <paramref name="workingDirectory"/>, or on <c>PATH</c>. Use this
+    /// to pre-flight a security-pipeline target and skip cleanly when the a11y toolchain isn't
+    /// installed. If you only need the raw scan (no SARIF conversion), check
+    /// <see cref="TryResolveAxe"/> directly.
     /// </summary>
     /// <example>
     /// <code>
@@ -103,7 +106,7 @@ public static class AxeCoreBinaryResolver
     ///         var jsonPlan = AxeCore.Scan(s => s.AddUrl(StagingUrl).SetOutputFile(jsonOut).SetWorkingDirectory(WebRoot));
     ///         var sarifPlan = AxeCore.ConvertToSarif(s => s.SetInputFile(jsonOut).SetOutputFile(sarifOut).SetWorkingDirectory(WebRoot));
     ///         ProcessRunner.Execute(jsonPlan);
-    ///         ProcessRunner.Execute(sarifPlan);
+    ///         ProcessRunner.Run(sarifPlan);
     ///     });
     /// </code>
     /// </example>
@@ -134,37 +137,7 @@ public static class AxeCoreBinaryResolver
             };
         }
 
-        // 2. pnpm exec — pnpm workspace marker present + pnpm on PATH
-        if (HasPnpmWorkspaceMarker(workingDirectory))
-        {
-            var pnpm = ResolveOnPath("pnpm") ?? ResolveOnPath("pnpm.cmd");
-            if (pnpm is not null)
-            {
-                return new AxeCoreBinaryResolution
-                {
-                    Executable = pnpm,
-                    PrefixArguments = new[] { "exec", binary, "--" },
-                    Source = AxeCoreResolutionSource.Pnpm,
-                };
-            }
-        }
-
-        // 3. npm exec — package-lock.json present + npm on PATH
-        if (File.Exists(Path.Combine(workingDirectory, "package-lock.json")))
-        {
-            var npm = ResolveOnPath("npm") ?? ResolveOnPath("npm.cmd");
-            if (npm is not null)
-            {
-                return new AxeCoreBinaryResolution
-                {
-                    Executable = npm,
-                    PrefixArguments = new[] { "exec", binary, "--" },
-                    Source = AxeCoreResolutionSource.Npm,
-                };
-            }
-        }
-
-        // 4. Global on PATH
+        // 2. Global on PATH
         var global = ResolveOnPath(binaryFileName);
         if (global is not null)
         {
@@ -177,10 +150,6 @@ public static class AxeCoreBinaryResolver
 
         return null;
     }
-
-    private static bool HasPnpmWorkspaceMarker(string workingDirectory) =>
-        File.Exists(Path.Combine(workingDirectory, "pnpm-lock.yaml")) ||
-        File.Exists(Path.Combine(workingDirectory, "pnpm-workspace.yaml"));
 
     private static string? ResolveOnPath(string binary)
     {

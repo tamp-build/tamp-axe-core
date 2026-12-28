@@ -75,6 +75,56 @@ public sealed class AxeCoreTests
         Assert.Contains("OutputFile", ex.Message);
     }
 
+    // ---- Output file (#21): axe appends --save to its output directory, so the directory goes in --dir ----
+
+    [Fact]
+    public void OutputFile_Absolute_Is_Split_Into_Dir_And_Save()
+    {
+        var plan = AxeCore.Scan(s => s
+            .SetBinary(FakeAxeBinary()).AddUrl("https://x")
+            .SetOutputFile("/work/artifacts/security/axe.json"));
+        Assert.Equal(new[] { "https://x", "--dir", "/work/artifacts/security", "--save", "axe.json", "--exit" }, plan.Arguments);
+    }
+
+    [Fact]
+    public void OutputFile_Relative_With_Directory_Is_Split_Into_Dir_And_Save()
+    {
+        var plan = AxeCore.Scan(s => s
+            .SetBinary(FakeAxeBinary()).AddUrl("https://x")
+            .SetWorkingDirectory("/work/web").SetOutputFile("artifacts/security/axe.json"));
+        Assert.Equal(new[] { "https://x", "--dir", "artifacts/security", "--save", "axe.json", "--exit" }, plan.Arguments);
+    }
+
+    [Fact]
+    public void OutputFile_Bare_Name_Has_No_Dir()
+    {
+        var plan = AxeCore.Scan(s => s
+            .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("axe.json"));
+        Assert.Equal(new[] { "https://x", "--save", "axe.json", "--exit" }, plan.Arguments);
+    }
+
+    [Theory]
+    [InlineData(true, @"C:\work\artifacts\axe.json", @"C:\work\artifacts", "axe.json")]
+    [InlineData(true, @"C:\work/artifacts\sub/axe.json", @"C:\work/artifacts\sub", "axe.json")]
+    [InlineData(true, @"C:\axe.json", @"C:\", "axe.json")]
+    [InlineData(true, @"out\axe.json", "out", "axe.json")]
+    [InlineData(true, "axe.json", null, "axe.json")]
+    [InlineData(false, "/work/artifacts/axe.json", "/work/artifacts", "axe.json")]
+    [InlineData(false, "/axe.json", "/", "axe.json")]
+    [InlineData(false, @"/work/odd\name.json", "/work", @"odd\name.json")]
+    public void SplitOutputFile_Follows_The_Platform(bool windows, string path, string? directory, string fileName)
+    {
+        Assert.Equal((directory, fileName), AxeCoreScanSettings.SplitOutputFile(path, windows));
+    }
+
+    [Fact]
+    public void OutputFile_That_Names_A_Directory_Throws()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => AxeCore.Scan(s => s
+            .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("artifacts/")));
+        Assert.Contains("artifacts/", ex.Message);
+    }
+
     // ---- Rules + Tags (comma-joined) ----
 
     [Fact]
@@ -116,38 +166,65 @@ public sealed class AxeCoreTests
 
     // ---- Includes / Excludes ----
 
+    // #22: axe keeps only the last occurrence of a repeated --include / --exclude.
     [Fact]
-    public void Includes_Each_Get_Their_Own_Flag()
+    public void Includes_Are_Joined_Into_One_Flag()
     {
         var plan = AxeCore.Scan(s => s
             .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("out.json")
             .AddInclude("main")
             .AddInclude("#content"));
 
-        var incFlags = plan.Arguments.Count(a => a == "--include");
-        Assert.Equal(2, incFlags);
-        Assert.Contains("main", plan.Arguments);
-        Assert.Contains("#content", plan.Arguments);
+        Assert.Single(plan.Arguments, a => a == "--include");
+        Assert.Equal("main,#content", plan.Arguments[IndexOf(plan.Arguments, "--include") + 1]);
     }
 
     [Fact]
-    public void Excludes_Each_Get_Their_Own_Flag()
+    public void Excludes_Are_Joined_Into_One_Flag()
     {
         var plan = AxeCore.Scan(s => s
             .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("out.json")
             .AddExclude(".third-party-widget")
             .AddExclude("[data-test='skip-axe']"));
 
-        var excFlags = plan.Arguments.Count(a => a == "--exclude");
-        Assert.Equal(2, excFlags);
-        Assert.Contains(".third-party-widget", plan.Arguments);
-        Assert.Contains("[data-test='skip-axe']", plan.Arguments);
+        Assert.Single(plan.Arguments, a => a == "--exclude");
+        Assert.Equal(".third-party-widget,[data-test='skip-axe']", plan.Arguments[IndexOf(plan.Arguments, "--exclude") + 1]);
     }
 
-    // ---- Browser + chromium binary ----
+    [Theory]
+    [InlineData(":is(a, b)")]
+    [InlineData("[title='a,b']")]
+    [InlineData("[title=\"a;b\"]")]
+    [InlineData("[title='it\\'s, x']")]
+    [InlineData(".w-1\\,5")]
+    [InlineData("main, :not(.a, .b)")]
+    public void Selector_That_axe_Would_Cut_Apart_Throws(string selector)
+    {
+        var include = Assert.Throws<InvalidOperationException>(() => AxeCore.Scan(s => s
+            .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("out.json").AddInclude(selector)));
+        var exclude = Assert.Throws<InvalidOperationException>(() => AxeCore.Scan(s => s
+            .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("out.json").AddExclude(selector)));
+        Assert.Contains(selector, include.Message);
+        Assert.Contains(selector, exclude.Message);
+    }
+
+    // axe's split of a plain selector list gives the meaning CSS gives it, so these keep working.
+    [Theory]
+    [InlineData("main, #content")]
+    [InlineData("#a;#b")]
+    [InlineData(":not(.a), [title='x']")]
+    [InlineData("main > p:nth-child(2)")]
+    public void Plain_Selector_List_Passes_Through(string selector)
+    {
+        var plan = AxeCore.Scan(s => s
+            .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("out.json").AddInclude(selector));
+        Assert.Equal(selector, plan.Arguments[IndexOf(plan.Arguments, "--include") + 1]);
+    }
+
+    // ---- Browser, Chrome path, ChromeDriver path ----
 
     [Theory]
-    [InlineData("chromium")]
+    [InlineData("chrome")]
     [InlineData("firefox")]
     public void Browser_Emits_Flag(string browser)
     {
@@ -159,14 +236,34 @@ public sealed class AxeCoreTests
     }
 
     [Fact]
-    public void ChromiumBinary_Emits_Flag_With_Path()
+    public void ChromePath_And_ChromedriverPath_Emit_Their_Flags()
     {
         var plan = AxeCore.Scan(s => s
             .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("out.json")
-            .SetChromiumBinary("/opt/google/chrome/chrome"));
-        var idx = IndexOf(plan.Arguments, "--chromium-binary");
-        Assert.Equal("/opt/google/chrome/chrome", plan.Arguments[idx + 1]);
+            .SetChromePath("/opt/google/chrome/chrome")
+            .SetChromedriverPath("/opt/chromedriver"));
+        Assert.Equal(
+            new[] { "https://x", "--save", "out.json", "--chrome-path", "/opt/google/chrome/chrome", "--chromedriver-path", "/opt/chromedriver", "--exit" },
+            plan.Arguments);
     }
+
+#pragma warning disable CS0618 // The old name must keep working.
+    [Fact]
+    public void ChromiumBinary_Old_Name_Emits_Chrome_Path()
+    {
+        var fluent = AxeCore.Scan(s => s
+            .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("out.json")
+            .SetChromiumBinary("/opt/google/chrome/chrome"));
+
+        var settings = new AxeCoreScanSettings { Binary = FakeAxeBinary(), OutputFile = "out.json", ChromiumBinary = "/opt/google/chrome/chrome" };
+        settings.Urls.Add("https://x");
+
+        Assert.Equal("/opt/google/chrome/chrome", fluent.Arguments[IndexOf(fluent.Arguments, "--chrome-path") + 1]);
+        Assert.DoesNotContain("--chromium-binary", fluent.Arguments);
+        Assert.Equal(fluent.Arguments, AxeCore.Scan(settings).Arguments);
+        Assert.Equal("/opt/google/chrome/chrome", settings.ChromiumBinary);
+    }
+#pragma warning restore CS0618
 
     // ---- Behavioral flags ----
 
@@ -210,13 +307,49 @@ public sealed class AxeCoreTests
         Assert.Equal("2500", plan.Arguments[idx + 1]);
     }
 
+    // #19: axe has no --no-sandbox; Chrome switches go through --chrome-options, without dashes.
     [Fact]
-    public void NoSandbox_Emits_Flag()
+    public void NoSandbox_Goes_Through_Chrome_Options()
     {
         var plan = AxeCore.Scan(s => s
             .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("out.json")
             .SetNoSandbox());
-        Assert.Contains("--no-sandbox", plan.Arguments);
+        Assert.Equal(new[] { "https://x", "--save", "out.json", "--chrome-options", "no-sandbox", "--exit" }, plan.Arguments);
+    }
+
+    [Fact]
+    public void ChromeOptions_Join_With_NoSandbox_Without_Dashes_Or_Duplicates()
+    {
+        var plan = AxeCore.Scan(s => s
+            .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("out.json")
+            .AddChromeOption("--disable-dev-shm-usage")
+            .AddChromeOption("no-sandbox")
+            .SetNoSandbox());
+        Assert.Single(plan.Arguments, a => a == "--chrome-options");
+        Assert.Equal("no-sandbox,disable-dev-shm-usage", plan.Arguments[IndexOf(plan.Arguments, "--chrome-options") + 1]);
+    }
+
+    [Theory]
+    [InlineData("window-size=1280,1024")]
+    [InlineData("a;b")]
+    [InlineData("--")]
+    public void ChromeOption_That_Cannot_Be_Passed_Throws(string option)
+    {
+        Assert.Throws<InvalidOperationException>(() => AxeCore.Scan(s => s
+            .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("out.json")
+            .AddChromeOption(option)));
+    }
+
+    [Fact]
+    public void ChromeOptions_With_Explicit_Browser_Throw()
+    {
+        var sandbox = Assert.Throws<InvalidOperationException>(() => AxeCore.Scan(s => s
+            .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("out.json")
+            .SetBrowser("chrome").SetNoSandbox()));
+        Assert.Throws<InvalidOperationException>(() => AxeCore.Scan(s => s
+            .SetBinary(FakeAxeBinary()).AddUrl("https://x").SetOutputFile("out.json")
+            .SetBrowser("firefox").AddChromeOption("disable-gpu")));
+        Assert.Contains("Leave Browser unset", sandbox.Message);
     }
 
     [Fact]
@@ -244,7 +377,7 @@ public sealed class AxeCoreTests
         var binary = new AxeCoreBinaryResolution
         {
             Executable = "/usr/local/bin/pnpm",
-            PrefixArguments = new[] { "exec", "axe", "--" },
+            PrefixArguments = new[] { "exec", "axe" },
             Source = AxeCoreResolutionSource.Pnpm,
         };
 
@@ -253,8 +386,7 @@ public sealed class AxeCoreTests
             .AddUrl("https://x").SetOutputFile("out.json"));
 
         Assert.Equal("/usr/local/bin/pnpm", plan.Executable);
-        Assert.Equal(new[] { "exec", "axe", "--" }, plan.Arguments.Take(3).ToArray());
-        Assert.Equal("https://x", plan.Arguments[3]);
+        Assert.Equal(new[] { "exec", "axe", "https://x" }, plan.Arguments.Take(3).ToArray());
     }
 
     [Fact]
@@ -315,7 +447,7 @@ public sealed class AxeCoreTests
             .SetOutputFile("artifacts/axe.json")
             .AddTag("wcag2a").AddTag("wcag2aa")
             .AddExclude(".third-party")
-            .SetBrowser("chromium")
+            .SetChromePath("/opt/chrome")
             .SetExit()
             .SetTimeoutSeconds(60)
             .SetNoSandbox());
@@ -324,7 +456,7 @@ public sealed class AxeCoreTests
         {
             Binary = bin,
             OutputFile = "artifacts/axe.json",
-            Browser = "chromium",
+            ChromePath = "/opt/chrome",
             Exit = true,
             TimeoutSeconds = 60,
             NoSandbox = true,
@@ -358,7 +490,6 @@ public sealed class AxeCoreTests
             .SetOutputFile("/work/artifacts/security/axe.json")
             .AddTag("wcag2a").AddTag("wcag2aa").AddTag("wcag21aa").AddTag("best-practice")
             .AddExclude(".third-party-widget")
-            .SetBrowser("chromium")
             .SetExit()
             .SetTimeoutSeconds(60)
             .SetLoadDelayMs(2000)
@@ -368,40 +499,46 @@ public sealed class AxeCoreTests
         Assert.Equal("/work/web/node_modules/.bin/axe", plan.Executable);
         Assert.Equal("/work/web", plan.WorkingDirectory);
 
-        // URLs lead
-        Assert.Equal("https://staging.example.com/", plan.Arguments[0]);
-        Assert.Equal("https://staging.example.com/admin", plan.Arguments[1]);
-
-        // Critical tokens all present
-        Assert.Contains("--save", plan.Arguments);
-        Assert.Contains("/work/artifacts/security/axe.json", plan.Arguments);
-        Assert.Contains("--tags", plan.Arguments);
-        Assert.Contains("wcag2a,wcag2aa,wcag21aa,best-practice", plan.Arguments);
-        Assert.Contains("--exclude", plan.Arguments);
-        Assert.Contains(".third-party-widget", plan.Arguments);
-        Assert.Contains("--browser", plan.Arguments);
-        Assert.Contains("chromium", plan.Arguments);
-        Assert.Contains("--exit", plan.Arguments);
-        Assert.Contains("--timeout", plan.Arguments);
-        Assert.Contains("60", plan.Arguments);
-        Assert.Contains("--load-delay", plan.Arguments);
-        Assert.Contains("2000", plan.Arguments);
-        Assert.Contains("--no-sandbox", plan.Arguments);
-        Assert.Contains("--no-reporter", plan.Arguments);
+        Assert.Equal(
+            new[]
+            {
+                "https://staging.example.com/", "https://staging.example.com/admin",
+                "--dir", "/work/artifacts/security", "--save", "axe.json",
+                "--tags", "wcag2a,wcag2aa,wcag21aa,best-practice",
+                "--exclude", ".third-party-widget",
+                "--chrome-options", "no-sandbox",
+                "--exit",
+                "--timeout", "60",
+                "--load-delay", "2000",
+                "--no-reporter",
+            },
+            plan.Arguments);
     }
 
     // ============== ConvertToSarif verb ==============
 
+    // #18: the converter has no positional arguments; both paths are required options.
     [Fact]
-    public void ConvertToSarif_Positional_Input_Then_Output()
+    public void ConvertToSarif_Names_Both_Files_And_Overwrites()
     {
         var plan = AxeCore.ConvertToSarif(s => s
             .SetBinary(FakeConverterBinary())
             .SetInputFile("axe.json")
             .SetOutputFile("axe.sarif"));
 
-        Assert.Equal("axe.json", plan.Arguments[0]);
-        Assert.Equal("axe.sarif", plan.Arguments[1]);
+        Assert.Equal(new[] { "--input-files", "axe.json", "--output-file", "axe.sarif", "--force" }, plan.Arguments);
+    }
+
+    [Fact]
+    public void ConvertToSarif_Force_False_Omits_Flag()
+    {
+        var plan = AxeCore.ConvertToSarif(s => s
+            .SetBinary(FakeConverterBinary())
+            .SetInputFile("axe.json")
+            .SetOutputFile("axe.sarif")
+            .SetForce(false));
+
+        Assert.Equal(new[] { "--input-files", "axe.json", "--output-file", "axe.sarif" }, plan.Arguments);
     }
 
     [Fact]
@@ -428,7 +565,7 @@ public sealed class AxeCoreTests
         var binary = new AxeCoreBinaryResolution
         {
             Executable = "/usr/local/bin/npm",
-            PrefixArguments = new[] { "exec", "axe-sarif-converter", "--" },
+            PrefixArguments = new[] { "exec", "--no", "--package=axe-sarif-converter", "--", "axe-sarif-converter" },
             Source = AxeCoreResolutionSource.Npm,
         };
 
@@ -438,9 +575,9 @@ public sealed class AxeCoreTests
             .SetOutputFile("axe.sarif"));
 
         Assert.Equal("/usr/local/bin/npm", plan.Executable);
-        Assert.Equal(new[] { "exec", "axe-sarif-converter", "--" }, plan.Arguments.Take(3).ToArray());
-        Assert.Equal("axe.json", plan.Arguments[3]);
-        Assert.Equal("axe.sarif", plan.Arguments[4]);
+        Assert.Equal(
+            new[] { "exec", "--no", "--package=axe-sarif-converter", "--", "axe-sarif-converter", "--input-files", "axe.json" },
+            plan.Arguments.Take(7).ToArray());
     }
 
     [Fact]

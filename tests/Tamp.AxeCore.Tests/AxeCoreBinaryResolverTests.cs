@@ -97,85 +97,46 @@ public sealed class AxeCoreBinaryResolverTests : IDisposable
         Assert.Equal(AxeCoreResolutionSource.ProjectLocal, resolved!.Source);
     }
 
-    // ---- pnpm exec resolution ----
+    // ---- Lockfile without the package (#23): a package manager is not an installed tool ----
 
-    [Fact]
-    public void Resolves_Pnpm_Exec_When_pnpm_lock_And_pnpm_On_PATH()
+    [Theory]
+    [InlineData("package-lock.json", "npm")]
+    [InlineData("pnpm-lock.yaml", "pnpm")]
+    [InlineData("pnpm-workspace.yaml", "pnpm")]
+    public void Lockfile_And_Package_Manager_Without_The_Package_Resolve_Nothing(string lockfile, string packageManager)
     {
-        var project = MakeProject("pnpm-project");
-        File.WriteAllText(Path.Combine(project, "pnpm-lock.yaml"), "lockfileVersion: '6.0'");
+        var project = MakeProject("lockfile-only");
+        File.WriteAllText(Path.Combine(project, lockfile), "{}");
 
-        var pathStub = MakeProject("path-stub-pnpm");
-        var pnpmBin = PutExecutable(pathStub, BinName("pnpm"));
+        var pathStub = MakeProject("path-stub-manager");
+        PutExecutable(pathStub, BinName(packageManager));
+        Environment.SetEnvironmentVariable("PATH", pathStub);
+
+        Assert.Null(AxeCoreBinaryResolver.TryResolveAxe(project));
+        Assert.Null(AxeCoreBinaryResolver.TryResolveSarifConverter(project));
+        Assert.False(AxeCoreBinaryResolver.IsAvailable(project));
+    }
+
+    [Theory]
+    [InlineData("package-lock.json", "npm")]
+    [InlineData("pnpm-lock.yaml", "pnpm")]
+    public void Lockfile_With_Global_Binaries_Resolves_Global(string lockfile, string packageManager)
+    {
+        var project = MakeProject("lockfile-and-global");
+        File.WriteAllText(Path.Combine(project, lockfile), "{}");
+
+        var pathStub = MakeProject("path-stub-manager-and-tools");
+        PutExecutable(pathStub, BinName(packageManager));
+        var axe = PutExecutable(pathStub, BinName("axe"));
+        PutExecutable(pathStub, BinName("axe-sarif-converter"));
         Environment.SetEnvironmentVariable("PATH", pathStub);
 
         var resolved = AxeCoreBinaryResolver.TryResolveAxe(project);
 
-        Assert.NotNull(resolved);
-        Assert.Equal(AxeCoreResolutionSource.Pnpm, resolved!.Source);
-        Assert.Equal(pnpmBin, resolved.Executable);
-        Assert.Equal(new[] { "exec", "axe", "--" }, resolved.PrefixArguments.ToArray());
-    }
-
-    [Fact]
-    public void Pnpm_Marker_Without_Pnpm_On_PATH_Falls_Through_To_Null()
-    {
-        var project = MakeProject("pnpm-no-binary");
-        File.WriteAllText(Path.Combine(project, "pnpm-lock.yaml"), "lockfileVersion: '6.0'");
-        Environment.SetEnvironmentVariable("PATH", MakeProject("path-stub-empty"));
-
-        var resolved = AxeCoreBinaryResolver.TryResolveAxe(project);
-        Assert.Null(resolved);
-    }
-
-    [Fact]
-    public void Resolves_Pnpm_Exec_From_pnpm_workspace_Yaml_Marker_Too()
-    {
-        var project = MakeProject("pnpm-workspace-marker");
-        File.WriteAllText(Path.Combine(project, "pnpm-workspace.yaml"), "packages:\n  - 'packages/*'");
-
-        var pathStub = MakeProject("path-stub-pnpm-ws");
-        PutExecutable(pathStub, BinName("pnpm"));
-        Environment.SetEnvironmentVariable("PATH", pathStub);
-
-        var resolved = AxeCoreBinaryResolver.TryResolveAxe(project);
-        Assert.Equal(AxeCoreResolutionSource.Pnpm, resolved!.Source);
-    }
-
-    // ---- npm exec resolution ----
-
-    [Fact]
-    public void Resolves_Npm_Exec_When_package_lock_And_npm_On_PATH()
-    {
-        var project = MakeProject("npm-project");
-        File.WriteAllText(Path.Combine(project, "package-lock.json"), "{}");
-
-        var pathStub = MakeProject("path-stub-npm");
-        var npmBin = PutExecutable(pathStub, BinName("npm"));
-        Environment.SetEnvironmentVariable("PATH", pathStub);
-
-        var resolved = AxeCoreBinaryResolver.TryResolveSarifConverter(project);
-
-        Assert.NotNull(resolved);
-        Assert.Equal(AxeCoreResolutionSource.Npm, resolved!.Source);
-        Assert.Equal(npmBin, resolved.Executable);
-        Assert.Equal(new[] { "exec", "axe-sarif-converter", "--" }, resolved.PrefixArguments.ToArray());
-    }
-
-    [Fact]
-    public void Pnpm_Beats_Npm_When_Both_Markers_Present()
-    {
-        var project = MakeProject("pnpm-and-npm");
-        File.WriteAllText(Path.Combine(project, "pnpm-lock.yaml"), "lockfileVersion: '6.0'");
-        File.WriteAllText(Path.Combine(project, "package-lock.json"), "{}");
-
-        var pathStub = MakeProject("path-stub-both");
-        PutExecutable(pathStub, BinName("pnpm"));
-        PutExecutable(pathStub, BinName("npm"));
-        Environment.SetEnvironmentVariable("PATH", pathStub);
-
-        var resolved = AxeCoreBinaryResolver.TryResolveAxe(project);
-        Assert.Equal(AxeCoreResolutionSource.Pnpm, resolved!.Source);
+        Assert.Equal(AxeCoreResolutionSource.Global, resolved!.Source);
+        Assert.Equal(axe, resolved.Executable);
+        Assert.Empty(resolved.PrefixArguments);
+        Assert.True(AxeCoreBinaryResolver.IsAvailable(project));
     }
 
     // ---- Global PATH resolution ----
